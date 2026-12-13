@@ -43,3 +43,22 @@ fn callback_can_stop_early() {
     let f = fit(&Points::new(&x, n, 4), &params, |pr| pr.epoch < 5);
     assert_eq!(f.loss_history.len(), 5);
 }
+
+#[test]
+fn method_uses_the_seeded_approximate_graph() {
+    use scalerank::nndescent::{NnDescentParams, knn_nndescent};
+    use scalerank::scalerank::fit_with_knn;
+    use scalerank::{KnnMethod, fit_with_method};
+
+    let mut rng = Rng::new(17);
+    let x: Vec<f32> = (0..512 * 32).map(|_| rng.normal() as f32).collect();
+    let p = Points::new(&x, 512, 32);
+    let params = Params { seed: 42, kmax: 8, n_epochs: 3, ..Params::default() };
+    let graph = knn_nndescent(&p, params.kmax, &NnDescentParams {
+        seed: params.seed, ..Default::default()
+    });
+    let reference = fit_with_knn(&p, &graph, &params, |_| true);
+    let actual = fit_with_method(&p, &params, KnnMethod::NnDescent, |_| true);
+    assert_eq!(actual.embedding, reference.embedding);
+    assert_ne!(actual.embedding, fit(&p, &params, |_| true).embedding);
+}

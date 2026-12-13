@@ -17,4 +17,4 @@ pub mod scalerank;
 
 pub use points::Points;
 pub use rng::Rng;
-pub use scalerank::{Fit, Init, Params, Progress, fit};
+pub use scalerank::{Fit, Init, KnnMethod, Params, Progress, fit, fit_with_method};

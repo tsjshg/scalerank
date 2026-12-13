@@ -17,6 +17,7 @@
 //!   the local scale, so the rank loss alone keeps no density information.
 
 use crate::knn::{Knn, knn_exact};
+use crate::nndescent::{NnDescentParams, knn_nndescent};
 use crate::par;
 use crate::pca::pca;
 use crate::points::{Points, dist};
@@ -176,12 +177,34 @@ pub fn initial_layout(p: &Points, params: &Params, rng: &mut Rng) -> Vec<f64> {
     y
 }
 
+/// Search used for the initial input-space neighbour graph only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KnnMethod {
+    Exact,
+    NnDescent,
+}
+
 /// Runs ScaleRank.  `on_epoch` is called after every epoch; returning false
 /// stops early (the embedding so far is returned).
 pub fn fit(p: &Points, params: &Params, on_epoch: impl FnMut(&Progress) -> bool) -> Fit {
+    fit_with_method(p, params, KnnMethod::Exact, on_epoch)
+}
+
+/// Like [`fit`], with an explicit initial neighbour search. NN-descent
+/// uses the fit seed independently of the optimiser's random stream.
+pub fn fit_with_method(
+    p: &Points, params: &Params, method: KnnMethod, on_epoch: impl FnMut(&Progress) -> bool,
+) -> Fit {
     assert!(p.n >= 4, "need at least 4 points");
     params.validate().expect("invalid fit parameters");
-    let knn = knn_exact(p, None, params.kmax.min(p.n - 2));
+    let k = params.kmax.min(p.n - 2);
+    let knn = match method {
+        KnnMethod::Exact => knn_exact(p, None, k),
+        KnnMethod::NnDescent => knn_nndescent(p, k, &NnDescentParams {
+            seed: params.seed,
+            ..Default::default()
+        }),
+    };
     fit_with_knn(p, &knn, params, on_epoch)
 }
 
