@@ -12,7 +12,7 @@
 //! Pool entries of rank <= `r_pool` double as in-neighbour candidates, picked
 //! in proportion to the number of points they stand for (`cw`, cumulative).
 
-use crate::knn::{Knn, knn_exact};
+use crate::knn::{Knn, TILE, knn_rows};
 use crate::par;
 use crate::points::{Points, dist};
 use crate::rng::Rng;
@@ -31,7 +31,15 @@ pub struct RankTable {
     pub cw: Vec<f32>,
 }
 
+struct Sample {
+    ids: Box<[u32]>,
+    k: usize,
+    lo: f64,
+    hi: f64,
+}
+
 struct Level {
+    start: usize,
     lo: f64,
     hi: f64,
     n_s: usize,
@@ -53,7 +61,7 @@ impl RankTable {
         assert!(n >= 3 && kmax >= 1 && kmax <= n - 2, "need 1 <= kmax <= n - 2");
         assert!(knn.k >= kmax, "kNN list shorter than kmax");
         validate_pool_ratio(ratio).expect("invalid rank table parameters");
-        let mut levels = Vec::new();
+        let mut samples = Vec::new();
         let mut lo = kmax as f64;
         let n1 = (n - 1) as f64;
         while lo < n1 {
@@ -62,18 +70,29 @@ impl RankTable {
             let n_s = ((f * n as f64).round() as usize).clamp(2, n);
             let sub = rng.sample(n, n_s);
             let a_max = n_s.min((hi * (n_s + 1) as f64 / n as f64).ceil() as usize + 1);
-            levels.push(Level { lo, hi, n_s, knn: knn_exact(p, Some(&sub), a_max) });
+            // Rng::sample truncates a full permutation. Keep only the sampled IDs.
+            samples.push(Sample { ids: sub.into_boxed_slice(), k: a_max, lo, hi });
             lo = hi;
         }
         let far = farthest(p, rng);
 
-        let rows = par::map_collect(n, |i| row_entries(i, n, knn, kmax, &levels, far[i], r_pool));
+        // Consume each tile immediately instead of materialising an n x k
+        // neighbour matrix per level. Sampling order stays independent of scheduling.
+        let tiles = par::map_collect(n.div_ceil(TILE), |t| {
+            let start = t * TILE;
+            let rows = start..(start + TILE).min(n);
+            let levels: Vec<_> = samples.iter().map(|s| Level {
+                start, lo: s.lo, hi: s.hi, n_s: s.ids.len(),
+                knn: knn_rows(p, rows.clone(), &s.ids, s.k),
+            }).collect();
+            rows.map(|i| row_entries(i, n, knn, kmax, &levels, far[i], r_pool)).collect::<Vec<_>>()
+        });
         let mut offsets = Vec::with_capacity(n + 1);
         offsets.push(0);
-        let total: usize = rows.iter().map(|r| r.0.len()).sum();
+        let total: usize = tiles.iter().flatten().map(|r| r.0.len()).sum();
         let (mut ids, mut dist, mut rank, mut cw) =
             (Vec::with_capacity(total), Vec::with_capacity(total), Vec::with_capacity(total), Vec::with_capacity(total));
-        for (ri, rd, rr, rc) in rows {
+        for (ri, rd, rr, rc) in tiles.into_iter().flatten() {
             ids.extend(ri);
             dist.extend(rd);
             rank.extend(rr);
@@ -123,7 +142,8 @@ fn row_entries(i: usize, n: usize, knn: &Knn, kmax: usize, levels: &[Level], far
         (0..kmax).map(|c| (knn.dist(i)[c], (c + 1) as f64, 1.0, knn.ids(i)[c])).collect();
     for lv in levels {
         let w = n as f64 / (lv.n_s + 1) as f64;
-        for (a, (&j, &d)) in lv.knn.ids(i).iter().zip(lv.knn.dist(i)).enumerate() {
+        let local = i - lv.start;
+        for (a, (&j, &d)) in lv.knn.ids(local).iter().zip(lv.knn.dist(local)).enumerate() {
             if j == u32::MAX {
                 break;
             }
@@ -133,7 +153,8 @@ fn row_entries(i: usize, n: usize, knn: &Knn, kmax: usize, levels: &[Level], far
             }
         }
     }
-    e.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // All accepted pool entries are strictly farther than the sorted prefix.
+    e[kmax..].sort_by(|a, b| a.0.total_cmp(&b.0));
     let len = e.len();
     // noisy pool ranks -> non-decreasing in distance: mean of running max and reverse running min
     let mut up = vec![0f64; len];
@@ -177,8 +198,8 @@ fn row_entries(i: usize, n: usize, knn: &Knn, kmax: usize, levels: &[Level], far
 /// convex hull; these stand in for it).
 fn farthest(p: &Points, rng: &mut Rng) -> Vec<f32> {
     let dirs: Vec<Vec<f64>> = (0..32).map(|_| (0..p.d).map(|_| rng.normal()).collect()).collect();
-    let mut ext = Vec::new();
-    for g in &dirs {
+    let extremes = par::map_collect(dirs.len(), |j| {
+        let g = &dirs[j];
         let proj = |i: usize| p.row(i).iter().zip(g).map(|(&x, &w)| x as f64 * w).sum::<f64>();
         let (mut amin, mut amax) = (0, 0);
         let (mut vmin, mut vmax) = (f64::INFINITY, f64::NEG_INFINITY);
@@ -191,9 +212,9 @@ fn farthest(p: &Points, rng: &mut Rng) -> Vec<f32> {
                 (vmax, amax) = (v, i);
             }
         }
-        ext.push(amin);
-        ext.push(amax);
-    }
+        [amin, amax]
+    });
+    let mut ext: Vec<_> = extremes.into_iter().flatten().collect();
     ext.sort_unstable();
     ext.dedup();
     par::map_collect(p.n, |i| ext.iter().map(|&e| dist(p.row(i), p.row(e))).fold(0f32, f32::max))
@@ -202,7 +223,38 @@ fn farthest(p: &Points, rng: &mut Rng) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::knn::knn_exact;
     use crate::points::sqdist;
+
+    #[test]
+    fn tiles_match_full_level_searches() {
+        // Include ties, repeated points, a partial last tile and a full sample.
+        let n = 69;
+        let x: Vec<f32> = (0..n).map(|i| (i % 17) as f32).collect();
+        let p = Points::new(&x, n, 1);
+        let graph = knn_exact(&p, None, 4);
+        let mut rng = Rng::new(41);
+        let mut reference_rng = rng.clone();
+        let table = RankTable::build(&p, &graph, 4, 32.0, 4.0, 16, &mut rng);
+
+        // For n=69 the rank bands (4,16], (16,64], (64,68] sample
+        // 69, 23 and 6 points. Materialise all rows as in the untiled version.
+        let mut levels = Vec::new();
+        for (lo, hi, n_s) in [(4.0, 16.0, 69), (16.0, 64.0, 23), (64.0, 68.0, 6)] {
+            let ids = reference_rng.sample(n, n_s);
+            let k = n_s.min((hi * (n_s + 1) as f64 / n as f64).ceil() as usize + 1);
+            levels.push(Level { start: 0, lo, hi, n_s, knn: knn_exact(&p, Some(&ids), k) });
+        }
+        let far = farthest(&p, &mut reference_rng);
+        for (i, &f) in far.iter().enumerate() {
+            let (ids, dist, rank, cw) = row_entries(i, n, &graph, 4, &levels, f, 32.0);
+            assert_eq!(table.ids[table.row(i)], ids);
+            assert_eq!(table.dist[table.row(i)], dist);
+            assert_eq!(table.rank[table.row(i)], rank);
+            assert_eq!(table.cw[table.row(i)], cw);
+        }
+        assert_eq!(rng.next_u64(), reference_rng.next_u64());
+    }
 
     #[test]
     fn rank_estimates_track_true_ranks() {
