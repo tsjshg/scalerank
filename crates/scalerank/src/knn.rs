@@ -98,7 +98,7 @@ impl TopK {
     }
 }
 
-const TILE: usize = 32;
+pub(crate) const TILE: usize = 32;
 
 /// The k nearest neighbours of every point among `cands` (all points when
 /// `None`), excluding the point itself.  Returned ids are point indices.
@@ -120,25 +120,8 @@ pub fn knn_exact(p: &Points, cands: Option<&[u32]>, k: usize) -> Knn {
     // tiles of TILE rows: compute into per-tile buffers, then copy out
     let tiles = par::map_collect(n.div_ceil(TILE), |t| {
         let rows = t * TILE..((t + 1) * TILE).min(n);
-        let mut heaps: Vec<TopK> = rows.clone().map(|_| TopK::new(k)).collect();
-        for &c in cands {
-            let xc = p.row(c as usize);
-            for (h, i) in heaps.iter_mut().zip(rows.clone()) {
-                if i == c as usize {
-                    continue;
-                }
-                let d = sqdist(p.row(i), xc);
-                if d < h.worst() {
-                    h.push(d, c);
-                }
-            }
-        }
-        let mut ti = vec![0u32; rows.len() * k];
-        let mut td = vec![0f32; rows.len() * k];
-        for (r, h) in heaps.into_iter().enumerate() {
-            h.finish(&mut ti[r * k..(r + 1) * k], &mut td[r * k..(r + 1) * k]);
-        }
-        (ti, td)
+        let tile = knn_rows(p, rows, cands, k);
+        (tile.ids, tile.dist)
     });
     for (t, (ti, td)) in tiles.into_iter().enumerate() {
         let s = t * TILE * k;
@@ -146,6 +129,29 @@ pub fn knn_exact(p: &Points, cands: Option<&[u32]>, k: usize) -> Knn {
         dist[s..s + td.len()].copy_from_slice(&td);
     }
     Knn { k, ids, dist }
+}
+
+/// Search a contiguous set of queries. Result rows are local to this tile.
+pub(crate) fn knn_rows(p: &Points, rows: std::ops::Range<usize>, cands: &[u32], k: usize) -> Knn {
+    let mut heaps: Vec<TopK> = rows.clone().map(|_| TopK::new(k)).collect();
+    for &c in cands {
+        let xc = p.row(c as usize);
+        for (h, i) in heaps.iter_mut().zip(rows.clone()) {
+            if i == c as usize {
+                continue;
+            }
+            let d = sqdist(p.row(i), xc);
+            if d < h.worst() {
+                h.push(d, c);
+            }
+        }
+    }
+    let mut ti = vec![0u32; rows.len() * k];
+    let mut td = vec![0f32; rows.len() * k];
+    for (r, h) in heaps.into_iter().enumerate() {
+        h.finish(&mut ti[r * k..(r + 1) * k], &mut td[r * k..(r + 1) * k]);
+    }
+    Knn { k, ids: ti, dist: td }
 }
 
 #[cfg(test)]
