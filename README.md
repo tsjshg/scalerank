@@ -83,12 +83,20 @@ Main parameters (all keyword arguments of `ScaleRank`):
 row, when the density should follow another space than `X`. The package also
 exports `knn`, `rank_estimates` and `evaluate` (the quality metrics).
 
-For larger inputs, try `ScaleRank(knn_method="nndescent", random_state=0)`.
-This changes the initial graph, including the input neighbours used for density.
-Pool construction and embedding-space density refreshes still use exact searches.
-Speed and recall depend on the data and `kmax`. Compare both methods at the
-same `kmax` with [the synthetic benchmark](research/scripts/bench_knn_fit.py).
-Rust callers can use `fit_with_method` with `KnnMethod::NnDescent`.
+The default exact neighbour search grows with the square of the number of
+points. Above about 200,000 points, try
+`ScaleRank(knn_method="nndescent", random_state=0)`. On 500,000 synthetic
+points in 50 dimensions, it cut the neighbour search from 209 s to 60 s and the
+whole fit from 513 s to 375 s, and found 99.99% of the exact neighbours. Up to
+about 100,000 points, exact search is as fast or faster: on MNIST (70,000
+points after PCA-50) it took 4.7 s against 7.2 s for NN-descent. A smaller
+`kmax` lowers the point count at which NN-descent pays off.
+
+NN-descent changes only the initial graph, including the input neighbours used
+for density. Pool construction and embedding-space density refreshes still use
+exact searches. Compare both methods at the same `kmax` with
+[the synthetic benchmark](research/scripts/bench_knn_fit.py). Rust callers can
+use `fit_with_method` with `KnnMethod::NnDescent`.
 
 ## Repository layout
 

@@ -43,6 +43,8 @@ from scalerank import ScaleRank
 Y = ScaleRank(gamma=0.5, random_state=0).fit_transform(X)   # X: (n, d) の float 配列
 ```
 
-大規模データでは `ScaleRank(knn_method="nndescent", random_state=0)` で初期近傍グラフを近似探索できます。既定は厳密探索の `"exact"` です。入力空間の密度計算にも近似した近傍を使います。順位推定用プールの構築と埋め込み空間の近傍更新には引き続き厳密探索を使います。速度と近傍の再現率はデータと `kmax` に依存します。[合成データで比較するスクリプト](research/scripts/bench_knn_fit.py)も用意しています。
+既定の厳密な近傍探索は、点数の 2 乗で重くなります。20 万点を超えるなら、`ScaleRank(knn_method="nndescent", random_state=0)` で初期近傍グラフを近似探索してみてください。50 次元・50 万点の合成データでは、近傍探索が 209 秒から 60 秒に、学習全体が 513 秒から 375 秒に縮み、厳密な近傍の 99.99% が見つかりました。10 万点くらいまでは厳密探索のほうが速いか、同じくらいです（MNIST 7 万点の PCA-50 では、厳密探索 4.7 秒、NN-descent 7.2 秒）。`kmax` を小さくすると、NN-descent が得になる点数は下がります。
+
+NN-descent が変えるのは初期近傍グラフだけで、入力空間の密度計算にもこの近傍を使います。順位推定用プールの構築と、埋め込み空間の近傍更新には引き続き厳密探索を使います。[合成データで比較するスクリプト](research/scripts/bench_knn_fit.py)も用意しています。
 
 主なパラメータと構成は [README.md](README.md) を見てください。
