@@ -300,9 +300,20 @@ fn rank_estimates<'py>(
     pool_ratio: f64,
     pool_per_level: usize,
     seed: u64,
-) -> Bound<'py, PyArray1<f64>> {
+) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    scalerank::ranks::validate_pool_ratio(pool_ratio).map_err(PyValueError::new_err)?;
     let (data, n, d) = to_f32(&x);
     let (i, j) = (i.as_array().to_vec(), j.as_array().to_vec());
+    if n < 3 || kmax == 0 {
+        return Err(PyValueError::new_err("need at least 3 points and positive kmax"));
+    }
+    if i.len() != j.len() {
+        return Err(PyValueError::new_err("i and j must have the same length"));
+    }
+    if i.iter().chain(&j).any(|&v| v < 0 || v as u64 >= n as u64) {
+        return Err(PyValueError::new_err("point index out of range"));
+    }
+    let kmax = kmax.min(n - 2);
     let est = py.detach(|| {
         let p = Points::new(&data, n, d);
         let t = RankTable::build(&p, &knn_exact(&p, None, kmax), kmax, r_pool, pool_ratio, pool_per_level, &mut Rng::new(seed));
@@ -311,7 +322,7 @@ fn rank_estimates<'py>(
             .map(|(&a, &b)| t.rank_of(a as usize, scalerank::points::dist(p.row(a as usize), p.row(b as usize))) as f64)
             .collect::<Vec<f64>>()
     });
-    est.into_pyarray(py)
+    Ok(est.into_pyarray(py))
 }
 
 /// Quality metrics with drbench's names: (scalars, arrays).  Above
