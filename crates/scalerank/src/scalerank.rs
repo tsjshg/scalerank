@@ -237,32 +237,25 @@ pub fn fit_with_knn(p: &Points, knn: &Knn, params: &Params, mut on_epoch: impl F
     let mut vel = vec![0f64; n * nc];
     let mut loss_history = Vec::with_capacity(params.n_epochs);
     let block = params.block.max(1);
+    let ranges = par::ranges(n.div_ceil(block));
+    let mut parts: Vec<_> = ranges.iter().map(|_| GradientPart::default()).collect();
+    let inv = 1.0 / params.per_point as f64;
     for t in 1..=params.n_epochs {
         let epoch_seed = rng.next_u64();
         let perm = rng.permutation(n);
-        let blocks: Vec<&[u32]> = perm.chunks(block).collect();
-        // gradient: per range of blocks, then summed in a fixed order
-        let ranges = par::ranges(blocks.len());
-        let parts = par::map_collect(ranges.len(), |c| {
-            let mut g = vec![0f64; n * nc];
-            let (mut loss, mut groups) = (0f64, 0usize);
+        par::chunks_mut(&mut parts, 1, |c, chunk| {
+            let part = &mut chunk[0];
+            part.reset(n * nc);
             for b in ranges[c].clone() {
                 let mut brng = Rng::stream(epoch_seed, b as u64);
-                let (l, k) = ctx.block_grad(blocks[b], &y, &mut g, &mut brng);
-                loss += l;
-                groups += k;
+                let start = b * block;
+                let anchors = &perm[start..start.saturating_add(block).min(n)];
+                let (l, k) = ctx.block_grad(anchors, &y, part, &mut brng);
+                part.loss += l;
+                part.groups += k;
             }
-            (g, loss, groups)
         });
-        let mut g = vec![0f64; n * nc];
-        let (mut loss, mut groups) = (0f64, 0usize);
-        for (pg, l, k) in parts {
-            g.iter_mut().zip(pg).for_each(|(a, b)| *a += b);
-            loss += l;
-            groups += k;
-        }
-        let inv = 1.0 / params.per_point as f64;
-        g.iter_mut().for_each(|v| *v *= inv);
+        let (loss, groups, g) = reduce_gradients(&mut parts, inv);
         if let Some(d) = &mut dens
             && t > dens_start
         {
@@ -270,7 +263,7 @@ pub fn fit_with_knn(p: &Points, knn: &Knn, params: &Params, mut on_epoch: impl F
                 let yf: Vec<f32> = y.iter().map(|&v| v as f32).collect();
                 d.set_neighbours(&knn_exact(&Points::new(&yf, n, nc), None, d.k.min(n - 2)));
             }
-            dens_corr = d.grad(&y, nc, params.dens_lambda, &mut g);
+            dens_corr = d.grad(&y, nc, params.dens_lambda, g);
         }
         let step = params.lr * (1.0 - (t - 1) as f64 / params.n_epochs as f64);
         let (c1, c2) = (1.0 - b1.powi(t as i32), 1.0 - b2.powi(t as i32));
@@ -287,6 +280,46 @@ pub fn fit_with_knn(p: &Points, knn: &Knn, params: &Params, mut on_epoch: impl F
         }
     }
     Fit { embedding: y, loss_history, table_len: table.mean_len(), dens_corr }
+}
+
+#[derive(Default)]
+struct GradientPart {
+    g: Vec<f64>,
+    // Scratch arrays shared by successive blocks in the same range.
+    cand: Vec<u32>,
+    fresh: Vec<(f32, u32)>,
+    neg: Vec<u32>,
+    qim: Vec<f64>,
+    loss: f64,
+    groups: usize,
+}
+
+impl GradientPart {
+    fn reset(&mut self, len: usize) {
+        // Retain capacity between epochs and allocate nothing for zero epochs.
+        self.g.clear();
+        self.g.resize(len, 0.0);
+        self.loss = 0.0;
+        self.groups = 0;
+    }
+}
+
+fn reduce_gradients(parts: &mut [GradientPart], inv: f64) -> (f64, usize, &mut [f64]) {
+    let loss = parts.iter().map(|p| p.loss).sum();
+    let groups = parts.iter().map(|p| p.groups).sum();
+    // Reuse the first partial gradient. Parallelise across coordinates only,
+    // so every coordinate sees the same sequence of additions as before.
+    let (first, rest) = parts.split_first_mut().unwrap();
+    const CHUNK: usize = 2048;
+    par::chunks_mut(&mut first.g, CHUNK, |i, dst| {
+        let start = i * CHUNK;
+        for part in rest.iter() {
+            let src = &part.g[start..start + dst.len()];
+            dst.iter_mut().zip(src).for_each(|(a, b)| *a += b);
+        }
+        dst.iter_mut().for_each(|v| *v *= inv);
+    });
+    (loss, groups, &mut first.g)
 }
 
 /// Density term: r_i = ln(mean_j |y_i - y_j|^2) over the input's `dens_k`
@@ -397,17 +430,19 @@ struct Ctx<'a> {
 }
 
 impl Ctx<'_> {
-    /// Adds the gradient of all groups anchored in `anchors` to `g`; returns
+    /// Adds the gradient of all groups anchored in `anchors` to `part.g`; returns
     /// (summed loss, number of groups).
-    fn block_grad(&self, anchors: &[u32], y: &[f64], g: &mut [f64], rng: &mut Rng) -> (f64, usize) {
+    fn block_grad(&self, anchors: &[u32], y: &[f64], part: &mut GradientPart, rng: &mut Rng) -> (f64, usize) {
         let (n, nc) = (self.p.n, self.params.n_components);
         let (l_cand, q_neg) = (self.params.n_cand, self.params.n_neg);
         let t = self.table;
         let fresh_w = (n - 1) as f64 / l_cand as f64;
-        let cand: Vec<u32> = (0..l_cand).map(|_| rng.below(n) as u32).collect();
-        let mut fresh: Vec<(f32, u32)> = Vec::with_capacity(l_cand);
-        let mut neg: Vec<u32> = vec![0; q_neg];
-        let mut qim: Vec<f64> = vec![0.0; q_neg];
+        let GradientPart { g, cand, fresh, neg, qim, .. } = part;
+        cand.clear();
+        cand.extend((0..l_cand).map(|_| rng.below(n) as u32));
+        // Every entry is overwritten before use.
+        neg.resize(q_neg, 0);
+        qim.resize(q_neg, 0.0);
         let (mut loss, mut groups) = (0f64, 0usize);
         for &a in anchors {
             let i = a as usize;
@@ -455,7 +490,7 @@ impl Ctx<'_> {
                 } else {
                     1.0
                 };
-                loss += group_grad(y, g, nc, i, j as usize, freeze_j, &neg, w, &mut qim);
+                loss += group_grad(y, g, nc, i, j as usize, freeze_j, neg, w, qim);
                 groups += 1;
             }
         }
@@ -520,6 +555,29 @@ pub fn group_grad(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gradient_reuse_clears_every_coordinate_and_preserves_addition_order() {
+        let len = 4099; // multiple chunks and a short tail
+        let mut parts: Vec<_> = (0..4).map(|_| GradientPart::default()).collect();
+        for epoch in 1..=3 {
+            for (part, value) in parts.iter_mut().zip([1e20, 1.0, -1e20, 2.0]) {
+                let previous = part.g.as_ptr();
+                part.reset(len);
+                if epoch > 1 {
+                    assert_eq!(part.g.as_ptr(), previous);
+                }
+                assert!(part.g.iter().all(|&v| v == 0.0));
+                part.g.fill(value);
+                part.loss += 0.5;
+                part.groups += 1;
+            }
+            let (loss, count, g) = reduce_gradients(&mut parts, 0.25);
+            assert_eq!((loss, count), (2.0, 4));
+            assert!(g.iter().all(|&v| v == 0.5));
+            g.fill(17.0); // simulate the subsequent density gradient
+        }
+    }
 
     #[test]
     fn density_gradient_matches_finite_differences() {
