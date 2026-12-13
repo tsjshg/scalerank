@@ -3,6 +3,7 @@
 //! Rows are processed in tiles so that each candidate point is read once per
 //! tile rather than once per row; each row keeps a bounded max-heap.
 
+pub(crate) mod density;
 use crate::par;
 use crate::points::{Points, sqdist};
 
@@ -79,10 +80,15 @@ impl TopK {
         }
     }
 
-    /// Sorted ascending (ties by id), as Euclidean distances, padded to k.
-    fn finish(self, ids: &mut [u32], dist: &mut [f32]) {
+    fn sorted_pairs(self) -> Vec<(f32, u32)> {
         let mut pairs: Vec<(f32, u32)> = self.d.into_iter().zip(self.id).collect();
         pairs.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        pairs
+    }
+
+    /// Sorted ascending (ties by id), as Euclidean distances, padded to k.
+    fn finish(self, ids: &mut [u32], dist: &mut [f32]) {
+        let pairs = self.sorted_pairs();
         for (c, slot) in ids.iter_mut().enumerate() {
             match pairs.get(c) {
                 Some(&(d, id)) => {
