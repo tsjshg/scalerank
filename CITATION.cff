@@ -22,5 +22,5 @@ license: BSD-3-Clause
 doi: 10.5281/zenodo.24462269
 repository-code: "https://github.com/tsjshg/scalerank"
 url: "https://tsjshg.github.io/scalerank-web/"
-version: 0.1.2
+version: 0.1.3
 date-released: "2026-12-13"
