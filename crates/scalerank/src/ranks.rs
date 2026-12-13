@@ -38,12 +38,21 @@ struct Level {
     knn: Knn,
 }
 
+/// The geometric sequence of rank cutoffs must advance at every level.
+pub fn validate_pool_ratio(ratio: f64) -> Result<(), &'static str> {
+    if !ratio.is_finite() || ratio <= 1.0 {
+        return Err("pool_ratio must be finite and greater than 1");
+    }
+    Ok(())
+}
+
 impl RankTable {
     /// `knn` must hold at least `kmax` exact (or nearly exact) neighbours per point.
     pub fn build(p: &Points, knn: &Knn, kmax: usize, r_pool: f64, ratio: f64, per_level: usize, rng: &mut Rng) -> Self {
         let n = p.n;
         assert!(n >= 3 && kmax >= 1 && kmax <= n - 2, "need 1 <= kmax <= n - 2");
         assert!(knn.k >= kmax, "kNN list shorter than kmax");
+        validate_pool_ratio(ratio).expect("invalid rank table parameters");
         let mut levels = Vec::new();
         let mut lo = kmax as f64;
         let n1 = (n - 1) as f64;

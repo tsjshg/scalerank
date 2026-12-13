@@ -121,6 +121,7 @@ impl ScaleRank {
             dens_own,
             dens_refresh,
         };
+        params.validate().map_err(PyValueError::new_err)?;
         Ok(ScaleRank { params, verbose, loss_history_: Vec::new(), table_len_: 0.0, dens_corr_: f64::NAN })
     }
 
