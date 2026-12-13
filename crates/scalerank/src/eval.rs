@@ -178,21 +178,24 @@ pub fn density_correlation(knn_x: &Knn, knn_y: &Knn, k: usize) -> f64 {
 
 /// Leave-one-out k-NN classification accuracy (majority vote, ties to the
 /// nearest neighbour's label) from a kNN list.
-pub fn knn_accuracy(knn: &Knn, labels: &[u32], k: usize) -> f64 {
+pub fn knn_accuracy<L: Eq + std::hash::Hash>(knn: &Knn, labels: &[L], k: usize) -> f64 {
     let n = labels.len();
-    let n_lab = labels.iter().max().map_or(0, |&m| m as usize + 1);
-    let mut votes = vec![0usize; n_lab];
+    assert_eq!(n * knn.k, knn.ids.len(), "need one label per point");
+    // Count only labels in this neighbourhood, irrespective of their numeric range.
+    let mut votes = std::collections::HashMap::with_capacity(k);
     let mut hit = 0;
     for i in 0..n {
-        votes.iter_mut().for_each(|v| *v = 0);
+        votes.clear();
         let ids = &knn.ids(i)[..k];
+        let mut best = 0;
         for &j in ids {
-            votes[labels[j as usize] as usize] += 1;
+            let count = votes.entry(&labels[j as usize]).or_insert(0usize);
+            *count += 1;
+            best = best.max(*count);
         }
-        let best = *votes.iter().max().unwrap();
-        // among tied labels, the one of the nearest neighbour wins
-        let pred = ids.iter().map(|&j| labels[j as usize]).find(|&l| votes[l as usize] == best).unwrap();
-        hit += (pred == labels[i]) as usize;
+        // Resolve ties in neighbour order, independent of hash iteration order.
+        let pred = ids.iter().map(|&j| &labels[j as usize]).find(|&l| votes[l] == best).unwrap();
+        hit += (pred == &labels[i]) as usize;
     }
     hit as f64 / n as f64
 }
@@ -231,6 +234,12 @@ pub fn spearman(a: &[f64], b: &[f64]) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sparse_labels_preserve_nearest_neighbour_tie_break() {
+        let knn = Knn { k: 2, ids: vec![1, 2, 0, 2, 1, 0], dist: vec![1.0; 6] };
+        assert_eq!(knn_accuracy(&knn, &[u32::MAX, u32::MAX, 0], 2), 2.0 / 3.0);
+    }
 
     #[test]
     fn identity_embedding_is_perfect_and_anchors_agree() {

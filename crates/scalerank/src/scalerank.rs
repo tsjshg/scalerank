@@ -102,6 +102,29 @@ impl Default for Params {
     }
 }
 
+impl Params {
+    /// Check structural constraints before allocating the neighbour lists.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        crate::ranks::validate_pool_ratio(self.pool_ratio)?;
+        if self.kmax == 0 {
+            return Err("kmax must be positive");
+        }
+        if !(1..=MAX_COMPONENTS).contains(&self.n_components) {
+            return Err("n_components must be between 1 and 8");
+        }
+        if self.per_point == 0 {
+            return Err("per_point must be positive");
+        }
+        if self.n_cand == 0 {
+            return Err("n_cand must be positive");
+        }
+        if self.n_neg == 0 {
+            return Err("n_neg must be positive");
+        }
+        Ok(())
+    }
+}
+
 /// p(K) for K = 1..n-2 (index 0 is K = 1).
 pub fn scale_profile(n: usize, gamma: f64, k0: Option<f64>, width: f64) -> Vec<f64> {
     let p: Vec<f64> = (1..n - 1)
@@ -157,6 +180,7 @@ pub fn initial_layout(p: &Points, params: &Params, rng: &mut Rng) -> Vec<f64> {
 /// stops early (the embedding so far is returned).
 pub fn fit(p: &Points, params: &Params, on_epoch: impl FnMut(&Progress) -> bool) -> Fit {
     assert!(p.n >= 4, "need at least 4 points");
+    params.validate().expect("invalid fit parameters");
     let knn = knn_exact(p, None, params.kmax.min(p.n - 2));
     fit_with_knn(p, &knn, params, on_epoch)
 }
@@ -166,7 +190,7 @@ pub fn fit_with_knn(p: &Points, knn: &Knn, params: &Params, mut on_epoch: impl F
     let n = p.n;
     let nc = params.n_components;
     assert!(n >= 4, "need at least 4 points");
-    assert!((1..=MAX_COMPONENTS).contains(&nc));
+    params.validate().expect("invalid fit parameters");
     let mut rng = Rng::new(params.seed);
     let kmax = params.kmax.min(n - 2);
     let profile = scale_profile(n, params.gamma, params.k0, params.width);
