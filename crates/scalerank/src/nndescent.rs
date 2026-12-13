@@ -184,7 +184,11 @@ pub fn knn_nndescent(p: &Points, k: usize, params: &NnDescentParams) -> Knn {
         while h.d.len() < k {
             let j = rng.below(n);
             if j != i {
-                h.push(k, sqdist(p.row(i), p.row(j)), j as u32);
+                let d = sqdist(p.row(i), p.row(j));
+                // An infinite distance cannot enter the heap, so random fill
+                // could otherwise run forever on an out-of-range row.
+                assert!(d.is_finite(), "NN-descent requires finite squared distances");
+                h.push(k, d, j as u32);
             }
         }
     }

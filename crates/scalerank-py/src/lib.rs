@@ -15,7 +15,7 @@ use scalerank::eval;
 use scalerank::knn::knn_exact;
 use scalerank::nndescent::{NnDescentParams, knn_nndescent};
 use scalerank::ranks::RankTable;
-use scalerank::{Init, Params, Points, Rng};
+use scalerank::{Init, KnnMethod, Params, Points, Rng};
 
 fn to_f32(x: &PyReadonlyArray2<f64>) -> (Vec<f32>, usize, usize) {
     let a = x.as_array();
@@ -45,6 +45,7 @@ fn parse_init(init: &str) -> PyResult<Init> {
 /// describe the fit.
 #[pyclass(module = "scalerank")]
 struct ScaleRank {
+    knn_method: KnnMethod,
     params: Params,
     verbose: bool,
     #[pyo3(get)]
@@ -63,7 +64,7 @@ impl ScaleRank {
         lr=1.0, init="pca", init_scale=1.0, kmax=100, n_cand=64, pool_ratio=4.0,
         pool_per_level=16, fresh_min=4.0, pool_stopgrad=true, neg_scale=0.0, block=16,
         random_state=None, verbose=false, dens_lambda=0.0, dens_frac=0.3, dens_k=30,
-        dens_own=false, dens_refresh=10
+        dens_own=false, dens_refresh=10, knn_method="exact"
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -92,8 +93,14 @@ impl ScaleRank {
         dens_k: usize,
         dens_own: bool,
         dens_refresh: usize,
+        knn_method: &str,
     ) -> PyResult<Self> {
         let init = parse_init(init)?;
+        let knn_method = match knn_method {
+            "exact" => KnnMethod::Exact,
+            "nndescent" => KnnMethod::NnDescent,
+            other => return Err(PyValueError::new_err(format!("unknown knn_method {other:?}"))),
+        };
         let params = Params {
             gamma,
             k0,
@@ -122,7 +129,7 @@ impl ScaleRank {
             dens_refresh,
         };
         params.validate().map_err(PyValueError::new_err)?;
-        Ok(ScaleRank { params, verbose, loss_history_: Vec::new(), table_len_: 0.0, dens_corr_: f64::NAN })
+        Ok(ScaleRank { knn_method, params, verbose, loss_history_: Vec::new(), table_len_: 0.0, dens_corr_: f64::NAN })
     }
 
     /// `dens_target`: local log radii (one per point) for the density term,
@@ -146,9 +153,17 @@ impl ScaleRank {
             }
             params.dens_target = Some(t);
         }
+        let knn_method = self.knn_method;
+        if knn_method == KnnMethod::NnDescent {
+            // The heap needs k finite squared distances to finish initialisation.
+            let limit = 0.25 * (f32::MAX / d.max(1) as f32).sqrt();
+            if data.iter().any(|x| !x.is_finite() || x.abs() > limit) {
+                return Err(PyValueError::new_err("NN-descent requires finite, scaled input"));
+            }
+        }
         let verbose = self.verbose;
         let fit = py.detach(|| {
-            scalerank::fit(&Points::new(&data, n, d), &params, |pr| {
+            scalerank::fit_with_method(&Points::new(&data, n, d), &params, knn_method, |pr| {
                 if verbose && (pr.epoch == 1 || pr.epoch % 50 == 0) {
                     eprintln!("epoch {:4}  loss {:.4}", pr.epoch, pr.loss);
                 }

@@ -43,4 +43,6 @@ from scalerank import ScaleRank
 Y = ScaleRank(gamma=0.5, random_state=0).fit_transform(X)   # X: (n, d) の float 配列
 ```
 
+大規模データでは `ScaleRank(knn_method="nndescent", random_state=0)` で初期近傍グラフを近似探索できます。既定は厳密探索の `"exact"` です。入力空間の密度計算にも近似した近傍を使います。順位推定用プールの構築と埋め込み空間の近傍更新には引き続き厳密探索を使います。速度と近傍の再現率はデータと `kmax` に依存します。[合成データで比較するスクリプト](research/scripts/bench_knn_fit.py)も用意しています。
+
 主なパラメータと構成は [README.md](README.md) を見てください。

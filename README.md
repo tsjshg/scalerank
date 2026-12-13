@@ -72,7 +72,8 @@ Main parameters (all keyword arguments of `ScaleRank`):
 | `n_components` | 2 | Output dimensions |
 | `n_epochs` | 800 | Optimisation epochs |
 | `init` | `"pca"` | `"pca"` or `"random"` |
-| `kmax` | 100 | Exact neighbours per point; larger ranks are estimated |
+| `kmax` | 100 | Neighbours per point in the initial graph; larger ranks are estimated |
+| `knn_method` | `"exact"` | Initial graph search, `"exact"` or approximate `"nndescent"` |
 | `dens_lambda` | 0.0 | Weight of the density term (0 = off; 4 works on single-cell data) |
 | `dens_k` | 30 | Neighbours that define a local radius |
 | `dens_own` | False | Measure the map's radii over its own neighbours instead of the input's |
@@ -81,6 +82,13 @@ Main parameters (all keyword arguments of `ScaleRank`):
 `fit_transform(X, dens_target=None)` takes optional target log radii, one per
 row, when the density should follow another space than `X`. The package also
 exports `knn`, `rank_estimates` and `evaluate` (the quality metrics).
+
+For larger inputs, try `ScaleRank(knn_method="nndescent", random_state=0)`.
+This changes the initial graph, including the input neighbours used for density.
+Pool construction and embedding-space density refreshes still use exact searches.
+Speed and recall depend on the data and `kmax`. Compare both methods at the
+same `kmax` with [the synthetic benchmark](research/scripts/bench_knn_fit.py).
+Rust callers can use `fit_with_method` with `KnnMethod::NnDescent`.
 
 ## Repository layout
 
