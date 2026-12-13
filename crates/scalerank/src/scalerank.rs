@@ -268,7 +268,9 @@ pub fn fit_with_knn(p: &Points, knn: &Knn, params: &Params, mut on_epoch: impl F
         {
             if params.dens_own && (t - dens_start - 1).is_multiple_of(params.dens_refresh.max(1)) {
                 let yf: Vec<f32> = y.iter().map(|&v| v as f32).collect();
-                d.set_neighbours(&knn_exact(&Points::new(&yf, n, nc), None, d.k.min(n - 2)));
+                d.k = d.k.min(n - 2);
+                d.nbr.truncate(n * d.k);
+                crate::knn::density::refresh(&Points::new(&yf, n, nc), d.k, &mut d.nbr);
             }
             dens_corr = d.grad(&y, nc, params.dens_lambda, &mut g);
         }

@@ -98,6 +98,13 @@ exact searches. Compare both methods at the same `kmax` with
 [the synthetic benchmark](research/scripts/bench_knn_fit.py). Rust callers can
 use `fit_with_method` with `KnnMethod::NnDescent`.
 
+With `dens_lambda > 0` and `dens_own=True`, ScaleRank refreshes the
+embedding neighbours every `dens_refresh` epochs (default 10) during the
+density phase. For 2-D maps with at least 2,048 points and up to 128
+neighbours, it rebuilds an exact k-d tree at each refresh. Rows tied at the
+neighbour cutoff use a full scan to preserve the original tie handling.
+See [the density benchmark](research/scripts/bench_density_refresh.py).
+
 ## Repository layout
 
 | Path | Contents |
