@@ -347,7 +347,10 @@ fn evaluate<'py>(
         return Err(PyValueError::new_err("x and y have different numbers of rows"));
     }
     let yv: Vec<f64> = ya.iter().copied().collect();
-    let labels: Option<Vec<u32>> = labels.map(|l| l.as_array().iter().map(|&v| v as u32).collect());
+    let labels = labels.map(|l| l.as_array().to_vec());
+    if labels.as_ref().is_some_and(|l| l.len() != n) {
+        return Err(PyValueError::new_err("labels needs one value per row of x"));
+    }
     let ks_ok: Vec<usize> = ks.iter().copied().filter(|&k| k >= 1 && 2 * k < n).collect();
     let (rm, overlap, dsp, dens, acc) = py.detach(|| {
         let p = Points::new(&data, n, d);
