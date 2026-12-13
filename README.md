@@ -77,6 +77,7 @@ Main parameters (all keyword arguments of `ScaleRank`):
 | `dens_lambda` | 0.0 | Weight of the density term (0 = off; 4 works on single-cell data) |
 | `dens_k` | 30 | Neighbours that define a local radius |
 | `dens_own` | False | Measure the map's radii over its own neighbours instead of the input's |
+| `dens_refresh` | 10 | With `dens_own`, epochs between refreshes of the map's neighbours |
 | `random_state` | None | Seed |
 
 `fit_transform(X, dens_target=None)` takes optional target log radii, one per
@@ -98,11 +99,9 @@ exact searches. Compare both methods at the same `kmax` with
 [the synthetic benchmark](research/scripts/bench_knn_fit.py). Rust callers can
 use `fit_with_method` with `KnnMethod::NnDescent`.
 
-With `dens_lambda > 0` and `dens_own=True`, ScaleRank refreshes the
-embedding neighbours every `dens_refresh` epochs (default 10) during the
-density phase. For 2-D maps with at least 2,048 points and up to 128
-neighbours, it rebuilds an exact k-d tree at each refresh. Rows tied at the
-neighbour cutoff use a full scan to preserve the original tie handling.
+With `dens_lambda > 0` and `dens_own=True`, ScaleRank refreshes the map's own
+neighbours every `dens_refresh` epochs (default 10) during the density phase.
+Refreshes on 2-D maps use a fast exact search, so `dens_own` adds little time.
 See [the density benchmark](research/scripts/bench_density_refresh.py).
 
 ## Repository layout
