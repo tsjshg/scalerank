@@ -43,8 +43,43 @@ from scalerank import ScaleRank
 Y = ScaleRank(gamma=0.5, random_state=0).fit_transform(X)   # X: (n, d) の float 配列
 ```
 
+主なパラメータ（どれも `ScaleRank` のキーワード引数）:
+
+| パラメータ | 既定値 | 意味 |
+|---|---:|---|
+| `gamma` | 1.0 | スケールの指数: p(K) ∝ K^−γ |
+| `n_components` | 2 | 出力の次元数 |
+| `n_epochs` | 800 | 最適化のエポック数 |
+| `init` | `"pca"` | `"pca"` か `"random"` |
+| `kmax` | 100 | 初期近傍グラフの 1 点あたりの近傍数。それより大きい順位は推定する |
+| `knn_method` | `"exact"` | 初期近傍グラフの探索方法。厳密な `"exact"` か、近似の `"nndescent"` |
+| `dens_lambda` | 0.0 | 密度項の重み（0 で無効。単一細胞データでは 4 がよい） |
+| `dens_k` | 30 | 局所的な半径を決める近傍数 |
+| `dens_own` | False | 地図の半径を、入力の近傍ではなく地図自身の近傍で測る |
+| `dens_refresh` | 10 | `dens_own` のとき、地図の近傍を探し直す間隔（エポック数） |
+| `random_state` | None | 乱数の seed |
+
+`fit_transform(X, dens_target=None)` には、`X` 以外の空間の密度に合わせたいとき、行ごとの目標の対数半径を渡せます。パッケージは `knn`、`rank_estimates`、`evaluate`（品質の指標）も公開しています。
+
 既定の厳密な近傍探索は、点数の 2 乗で重くなります。20 万点を超えるなら、`ScaleRank(knn_method="nndescent", random_state=0)` で初期近傍グラフを近似探索してみてください。50 次元・50 万点の合成データでは、近傍探索が 209 秒から 60 秒に、学習全体が 513 秒から 375 秒に縮み、厳密な近傍の 99.99% が見つかりました。10 万点くらいまでは厳密探索のほうが速いか、同じくらいです（MNIST 7 万点の PCA-50 では、厳密探索 4.7 秒、NN-descent 7.2 秒）。`kmax` を小さくすると、NN-descent が得になる点数は下がります。
 
-NN-descent が変えるのは初期近傍グラフだけで、入力空間の密度計算にもこの近傍を使います。順位推定用プールの構築と、埋め込み空間の近傍更新には引き続き厳密探索を使います。[合成データで比較するスクリプト](research/scripts/bench_knn_fit.py)も用意しています。
+NN-descent が変えるのは初期近傍グラフだけで、入力空間の密度計算にもこの近傍を使います。順位推定用プールの構築と、埋め込み空間の近傍更新には引き続き厳密探索を使います。同じ `kmax` で 2 つの方法を比べるには、[合成データのベンチマーク](research/scripts/bench_knn_fit.py)を使ってください。Rust から使うときは、`fit_with_method` に `KnnMethod::NnDescent` を渡します。
 
-主なパラメータと構成は [README.md](README.md) を見てください。
+`dens_lambda > 0` かつ `dens_own=True` のとき、密度の段階では `dens_refresh` エポック（既定 10）ごとに地図自身の近傍を探し直します。2 次元の地図では速い厳密探索を使うので、`dens_own` で増える時間はわずかです。[密度のベンチマーク](research/scripts/bench_density_refresh.py)も用意しています。
+
+## リポジトリの構成
+
+| パス | 内容 |
+|---|---|
+| `crates/scalerank` | Rust による手法の本体。依存は任意の rayon（feature `parallel`）だけなので、WASM にもビルドできる。kNN（総当たり、NN-descent）、PCA、N² を使わないランク表、最適化、品質の指標 |
+| `crates/scalerank-py` | Python パッケージ `scalerank`（PyO3、maturin）。feature `baselines` で、研究用スクリプトのための Rust 版 UMAP と t-SNE が加わる |
+| `crates/scalerank-baselines` | 同じ kNN と PCA を使う UMAP と Barnes-Hut t-SNE。アプリと研究での比較用で、公開はしない |
+| `research` | Python の試作、実験スクリプト、研究ノートのソース、Open Problems の結果。drbench のプラグインとして動く（[research/README.md](research/README.md) を参照） |
+
+## 開発
+
+```bash
+cargo test --workspace
+cd crates/scalerank-py && maturin develop --release              # パッケージ
+cd crates/scalerank-py && maturin develop --release --features baselines   # UMAP・t-SNE 付き
+```
