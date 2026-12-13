@@ -134,15 +134,37 @@ pub fn knn_exact(p: &Points, cands: Option<&[u32]>, k: usize) -> Knn {
 /// Search a contiguous set of queries. Result rows are local to this tile.
 pub(crate) fn knn_rows(p: &Points, rows: std::ops::Range<usize>, cands: &[u32], k: usize) -> Knn {
     let mut heaps: Vec<TopK> = rows.clone().map(|_| TopK::new(k)).collect();
-    for &c in cands {
-        let xc = p.row(c as usize);
-        for (h, i) in heaps.iter_mut().zip(rows.clone()) {
-            if i == c as usize {
-                continue;
+    // Amortise transposition over many candidates, and bound the extra
+    // working set to 8 KiB. Keep the row-wise kernel for wider inputs.
+    if rows.len() == TILE && cands.len() >= 64 && p.d <= 64 {
+        let mut cols = vec![[0.0; TILE]; p.d];
+        for (r, i) in rows.clone().enumerate() {
+            for (col, &v) in cols.iter_mut().zip(p.row(i)) {
+                col[r] = v;
             }
-            let d = sqdist(p.row(i), xc);
-            if d < h.worst() {
-                h.push(d, c);
+        }
+        // Cache heap thresholds contiguously. Most candidates miss all heaps.
+        let mut worst = [f32::INFINITY; TILE];
+        for &c in cands {
+            let ds = tile_distances(&cols, p.row(c as usize));
+            for r in 0..TILE {
+                if ds[r] < worst[r] && rows.start + r != c as usize {
+                    heaps[r].push(ds[r], c);
+                    worst[r] = heaps[r].worst();
+                }
+            }
+        }
+    } else {
+        for &c in cands {
+            let xc = p.row(c as usize);
+            for (h, i) in heaps.iter_mut().zip(rows.clone()) {
+                if i == c as usize {
+                    continue;
+                }
+                let d = sqdist(p.row(i), xc);
+                if d < h.worst() {
+                    h.push(d, c);
+                }
             }
         }
     }
@@ -154,10 +176,79 @@ pub(crate) fn knn_rows(p: &Points, rows: std::ops::Range<usize>, cands: &[u32], 
     Knn { k, ids: ti, dist: td }
 }
 
+// Vectorise across queries while retaining sqdist's eight-way summation order.
+#[inline]
+fn tile_distances(cols: &[[f32; TILE]], x: &[f32]) -> [f32; TILE] {
+    let mut ds = [0.0; TILE];
+    let (blocks, tail) = cols.as_chunks::<8>();
+    let (xs, rem) = x.as_chunks::<8>();
+    // Density refreshes typically use only two dimensions.
+    if !blocks.is_empty() {
+        let mut acc = [[0.0; TILE]; 8];
+        for (block, values) in blocks.iter().zip(xs) {
+            for j in 0..8 {
+                for r in 0..TILE {
+                    let delta = block[j][r] - values[j];
+                    acc[j][r] += delta * delta;
+                }
+            }
+        }
+        ds = acc[0];
+        for lane in &acc[1..] {
+            for r in 0..TILE {
+                ds[r] += lane[r];
+            }
+        }
+    }
+    for (col, &v) in tail.iter().zip(rem) {
+        for r in 0..TILE {
+            let delta = col[r] - v;
+            ds[r] += delta * delta;
+        }
+    }
+    ds
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::rng::Rng;
+
+    #[test]
+    fn vectorised_distances_match_scalar_order() {
+        let mut rng = Rng::new(73);
+        for d in 1..=64 {
+            let x: Vec<f32> = (0..d).map(|_| rng.normal() as f32).collect();
+            let mut cols = vec![[0.0; TILE]; d];
+            for col in &mut cols {
+                for v in col {
+                    *v = rng.normal() as f32;
+                }
+            }
+            for (r, actual) in tile_distances(&cols, &x).into_iter().enumerate() {
+                let y: Vec<_> = cols.iter().map(|col| col[r]).collect();
+                assert_eq!(actual.to_bits(), sqdist(&y, &x).to_bits(), "d={d}, row={r}");
+            }
+        }
+    }
+
+    #[test]
+    fn full_tile_preserves_ties_and_excludes_self() {
+        let n = 97;
+        let candidates: Vec<u32> = (1..=64).rev().collect();
+        for d in [2, 8, 17, 50, 64, 65] {
+            let data: Vec<_> = (0..n * d).map(|i| (i % 11) as f32).collect();
+            let p = Points::new(&data, n, d);
+            let tile = knn_rows(&p, TILE..2 * TILE, &candidates, 9);
+            for r in 0..TILE {
+                let i = TILE + r;
+                let reference = knn_rows(&p, i..i + 1, &candidates, 9);
+                assert_eq!(tile.ids(r), reference.ids(0));
+                assert_eq!(tile.dist(r), reference.dist(0));
+                assert!(!tile.ids(r).contains(&(i as u32)));
+            }
+        }
+    }
 
     #[test]
     fn matches_full_sort() {
