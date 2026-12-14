@@ -159,7 +159,11 @@ impl RankTable {
         if r1 <= r0 {
             return if k == len { f32::INFINITY } else { d0 };
         }
-        d0 + (r - r0) / (r1 - r0) * (d1 - d0).max(1e-12)
+        let cut = d0 + (r - r0) / (r1 - r0) * (d1 - d0).max(1e-12);
+        // rank_of floors segment widths at 1e-12, so on a narrower segment
+        // the inverse can land past d1, where the next segment (ranks >= r1
+        // > r) governs; only the extrapolated last segment is unbounded
+        if k < len { cut.min(d1) } else { cut }
     }
 }
 
@@ -309,6 +313,37 @@ mod tests {
             }
         }
         assert!(checked > 100_000);
+    }
+
+    #[test]
+    fn distance_cutoffs_on_evenly_spaced_points() {
+        // integer spacing puts rank estimates exactly on integer K; spacing
+        // 1e-14 is below the 1e-12 floor on segment widths in rank_of
+        for (n, kmax, scale) in [(400, 30, 1.0f32), (256, 100, 1e-14)] {
+            let x: Vec<f32> = (0..n).map(|v| v as f32 * scale).collect();
+            let p = Points::new(&x, n, 1);
+            let t = RankTable::build(&p, &knn_exact(&p, None, kmax), kmax, kmax as f64, 4.0, 16, &mut Rng::new(0));
+            for i in (0..n).step_by(3) {
+                for k in 1..n + 2 {
+                    let rr = k as f32;
+                    let dmax = t.max_dist_within(i, rr);
+                    for j in (0..n).filter(|&j| j != i) {
+                        let dk = sqdist(p.row(i), p.row(j)).sqrt();
+                        let est = t.rank_of(i, dk);
+                        if (est - rr).abs() > 1e-3 * rr {
+                            assert_eq!(est <= rr, dk <= dmax, "n {n}, row {i}, K {k}, d {dk:e}, rank {est}, cutoff {dmax:e}");
+                        }
+                    }
+                }
+            }
+        }
+        // review of #7: a candidate ranked ~205 fell inside K = 131
+        let x: Vec<f32> = (0..256).map(|v| v as f32 * 1e-14).collect();
+        let p = Points::new(&x, 256, 1);
+        let t = RankTable::build(&p, &knn_exact(&p, None, 100), 100, 100.0, 4.0, 16, &mut Rng::new(0));
+        let d = sqdist(p.row(19), p.row(129)).sqrt();
+        assert!(t.rank_of(19, d) > 200.0);
+        assert!(d > t.max_dist_within(19, 131.0));
     }
 
     #[test]
