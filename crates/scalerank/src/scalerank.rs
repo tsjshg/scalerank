@@ -414,22 +414,28 @@ impl Ctx<'_> {
         for &a in anchors {
             let i = a as usize;
             let xi = self.p.row(i);
-            // fresh candidates, ranked and sorted; self gets rank 0
+            // fresh candidates sorted by distance; self sorts first and counts
+            // as rank 0.  Ranks grow with distance, so "rank <= K" is a
+            // distance cutoff and no candidate needs its own rank estimate.
             fresh.clear();
             fresh.extend(cand.iter().map(|&c| {
-                let r = if c == a { 0.0 } else { t.rank_of(i, dist(xi, self.p.row(c as usize))) };
-                (r, c)
+                let d = if c == a { f32::NEG_INFINITY } else { dist(xi, self.p.row(c as usize)) };
+                (d, c)
             }));
             fresh.sort_unstable_by(|x, y| x.0.total_cmp(&y.0));
+            let within = |r: f32| {
+                let dmax = t.max_dist_within(i, r);
+                fresh.partition_point(|f| f.0 <= dmax)
+            };
             let row = t.row(i);
             let (prank, pcw, pids) = (&t.rank[row.clone()], &t.cw[row.clone()], &t.ids[row]);
-            let c_lo = fresh.partition_point(|f| f.0 <= self.r_pool);
+            let c_lo = within(self.r_pool);
             for _ in 0..self.params.per_point {
                 let uk = rng.uniform();
                 let k = (self.cdf.partition_point(|&c| c < uk) + 1) as f64;
                 let kf = k as f32;
                 // negatives: uniform over fresh candidates with rank > K
-                let c_k = fresh.partition_point(|f| f.0 <= kf);
+                let c_k = within(kf);
                 // in-neighbour: pool entries of rank <= min(K, r_pool), weighted,
                 // plus fresh candidates of rank in (r_pool, K]
                 let c_pool = prank.partition_point(|&r| r <= kf.min(self.r_pool));

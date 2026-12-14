@@ -131,6 +131,40 @@ impl RankTable {
         };
         est.clamp(1.0, (self.n - 1) as f32)
     }
+
+    /// The largest distance from point `i` whose [`rank_of`](Self::rank_of)
+    /// is at most `r`: `f32::INFINITY` if every distance qualifies and
+    /// `f32::MIN` if none does.  `rank_of` is non-decreasing in the distance,
+    /// so `rank_of(i, d) <= r` holds exactly for `d <= max_dist_within(i, r)`
+    /// (up to rounding at the boundary).
+    pub fn max_dist_within(&self, i: usize, r: f32) -> f32 {
+        if r >= (self.n - 1) as f32 {
+            return f32::INFINITY;
+        }
+        let row = self.row(i);
+        let (pd, pr) = (&self.dist[row.clone()], &self.rank[row]);
+        let len = pd.len();
+        // first entry ranked above r
+        let k = pr.partition_point(|&x| x <= r);
+        if k == 0 {
+            return f32::MIN;
+        }
+        // the segment where rank_of crosses r: (k-1, k), or the
+        // extrapolated last segment when every entry is within r
+        let k1 = k.min(len - 1);
+        if k1 == 0 {
+            return f32::INFINITY;
+        }
+        let (d0, d1, r0, r1) = (pd[k1 - 1], pd[k1], pr[k1 - 1], pr[k1]);
+        if r1 <= r0 {
+            return if k == len { f32::INFINITY } else { d0 };
+        }
+        let cut = d0 + (r - r0) / (r1 - r0) * (d1 - d0).max(1e-12);
+        // rank_of floors segment widths at 1e-12, so on a narrower segment
+        // the inverse can land past d1, where the next segment (ranks >= r1
+        // > r) governs; only the extrapolated last segment is unbounded
+        if k < len { cut.min(d1) } else { cut }
+    }
 }
 
 type Row = (Vec<u32>, Vec<f32>, Vec<f32>, Vec<f32>);
@@ -254,6 +288,62 @@ mod tests {
             assert_eq!(table.cw[table.row(i)], cw);
         }
         assert_eq!(rng.next_u64(), reference_rng.next_u64());
+    }
+
+    #[test]
+    fn distance_cutoffs_match_rank_estimates() {
+        let mut r = Rng::new(5);
+        let (n, d) = (1200, 4);
+        let x: Vec<f32> = (0..n * d).map(|_| r.normal() as f32).collect();
+        let p = Points::new(&x, n, d);
+        let t = RankTable::build(&p, &knn_exact(&p, None, 40), 30, 200.0, 4.0, 16, &mut r);
+        let mut checked = 0;
+        for i in (0..n).step_by(29) {
+            let ds: Vec<f32> = (0..n).filter(|&j| j != i).map(|j| sqdist(p.row(i), p.row(j)).sqrt()).collect();
+            for rr in [0.5f32, 1.0, 1.5, 7.0, 30.0, 30.5, 200.0, 650.0, 1197.9, 1198.0, 5000.0] {
+                let dmax = t.max_dist_within(i, rr);
+                for &dk in &ds {
+                    let est = t.rank_of(i, dk);
+                    // allow rounding right at the cutoff
+                    if (est - rr).abs() > 1e-3 * rr.max(1.0) {
+                        assert_eq!(est <= rr, dk <= dmax, "row {i}, r {rr}, d {dk}, rank {est}, cutoff {dmax}");
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert!(checked > 100_000);
+    }
+
+    #[test]
+    fn distance_cutoffs_on_evenly_spaced_points() {
+        // integer spacing puts rank estimates exactly on integer K; spacing
+        // 1e-14 is below the 1e-12 floor on segment widths in rank_of
+        for (n, kmax, scale) in [(400, 30, 1.0f32), (256, 100, 1e-14)] {
+            let x: Vec<f32> = (0..n).map(|v| v as f32 * scale).collect();
+            let p = Points::new(&x, n, 1);
+            let t = RankTable::build(&p, &knn_exact(&p, None, kmax), kmax, kmax as f64, 4.0, 16, &mut Rng::new(0));
+            for i in (0..n).step_by(3) {
+                for k in 1..n + 2 {
+                    let rr = k as f32;
+                    let dmax = t.max_dist_within(i, rr);
+                    for j in (0..n).filter(|&j| j != i) {
+                        let dk = sqdist(p.row(i), p.row(j)).sqrt();
+                        let est = t.rank_of(i, dk);
+                        if (est - rr).abs() > 1e-3 * rr {
+                            assert_eq!(est <= rr, dk <= dmax, "n {n}, row {i}, K {k}, d {dk:e}, rank {est}, cutoff {dmax:e}");
+                        }
+                    }
+                }
+            }
+        }
+        // review of #7: a candidate ranked ~205 fell inside K = 131
+        let x: Vec<f32> = (0..256).map(|v| v as f32 * 1e-14).collect();
+        let p = Points::new(&x, 256, 1);
+        let t = RankTable::build(&p, &knn_exact(&p, None, 100), 100, 100.0, 4.0, 16, &mut Rng::new(0));
+        let d = sqdist(p.row(19), p.row(129)).sqrt();
+        assert!(t.rank_of(19, d) > 200.0);
+        assert!(d > t.max_dist_within(19, 131.0));
     }
 
     #[test]
